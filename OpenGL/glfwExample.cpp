@@ -1,10 +1,14 @@
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
-#include <optional>
+#include <initializer_list>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
+#include "png++/png.hpp"
 
 #define GLM_FORCE_RADIANS
 #include "glm/glm.hpp"
@@ -12,8 +16,64 @@
 #include "glm/gtc/type_ptr.hpp"
 
 #include "GLSL.h"
-#include "Icosphere.h"
 #include "gl_perspective_camera.h"
+
+std::filesystem::path findAssetPath(
+    const std::string& filename,
+    std::initializer_list<std::filesystem::path> extraPaths = {})
+{
+    const std::filesystem::path directPath(filename);
+    if (std::filesystem::exists(directPath)) {
+        return directPath;
+    }
+
+    for (const std::filesystem::path& path : extraPaths) {
+        if (std::filesystem::exists(path)) {
+            return path;
+        }
+    }
+
+    throw std::runtime_error("Could not find required asset: " + filename);
+}
+
+GLuint loadTexture(const std::filesystem::path& filename)
+{
+    std::cout << "Reading texture map data from file: " << filename.string() << std::endl;
+    png::image<png::rgb_pixel> image;
+    image.read(filename.string());
+
+    const std::size_t width = image.get_width();
+    const std::size_t height = image.get_height();
+    if (width == 0 || height == 0) {
+        throw std::runtime_error("Texture image is empty: " + filename.string());
+    }
+
+    std::vector<unsigned char> texels(width * height * 3);
+    std::size_t index = 0;
+    for (std::size_t row = 0; row < height; ++row) {
+        for (std::size_t column = 0; column < width; ++column) {
+            const png::rgb_pixel pixel = image[height - row - 1][column];
+            texels[index++] = pixel.red;
+            texels[index++] = pixel.green;
+            texels[index++] = pixel.blue;
+        }
+    }
+
+    GLuint textureID = 0;
+    glGenTextures(1, &textureID);
+    glBindTexture(GL_TEXTURE_2D, textureID);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8,
+        static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+        0, GL_RGB, GL_UNSIGNED_BYTE, texels.data());
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return textureID;
+}
 
 int CheckGLErrors(const char *s)
 {
@@ -110,35 +170,45 @@ int main(void)
     glGetIntegerv(GL_MAJOR_VERSION, &major_version);
     std::cout << "GL_MAJOR_VERSION: " << major_version << std::endl;
 
+    const std::filesystem::path texturePath = findAssetPath(
+        "textureMap.png", {"OpenGL/textureMap.png", "../OpenGL/textureMap.png"});
+    const GLuint textureID = loadTexture(texturePath);
+
     double timeDiff = 0.0, startFrameTime = 0.0, endFrameTime = 0.0;
     
 
-    // create a Vertex Array Buffer to hold the four triangles
+    // Create a vertex buffer for the ground and atlas faces.
     GLuint m_triangleVBO[1];
     glGenBuffers(1, m_triangleVBO);
     glBindBuffer(GL_ARRAY_BUFFER, m_triangleVBO[0]);
 
-    // Each vertex stores a position followed by its face normal.
+    // Each vertex stores a position, face normal, and texture coordinate.
     std::vector<float> host_VertexBuffer{
         // ground1
-        -4.0f, 0.0f,  3.0f, 0.0f, 1.0f, 0.0f,
-         4.0f, 0.0f,  3.0f, 0.0f, 1.0f, 0.0f,
-         4.0f, 0.0f, -5.0f, 0.0f, 1.0f, 0.0f,
+        -4.0f, 0.0f,  3.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+         4.0f, 0.0f,  3.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+         4.0f, 0.0f, -5.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
         // ground2
-        -4.0f, 0.0f,  3.0f, 0.0f, 1.0f, 0.0f,
-         4.0f, 0.0f, -5.0f, 0.0f, 1.0f, 0.0f,
-        -4.0f, 0.0f, -5.0f, 0.0f, 1.0f, 0.0f,
-        // triThroughSphere
-        -2.6f, 0.0f, -1.0f, 0.0f, 0.0f, 1.0f,
-        -0.2f, 0.0f, -1.0f, 0.0f, 0.0f, 1.0f,
-        -1.4f, 2.5f, -1.0f, 0.0f, 0.0f, 1.0f,
-        // triStanding
-         1.4f, 0.0f,  0.5f, 0.573f, -0.095f, 0.813f,
-         2.8f, 0.0f, -0.5f, 0.573f, -0.095f, 0.813f,
-         2.4f, 1.8f,  0.0f, 0.573f, -0.095f, 0.813f
+        -4.0f, 0.0f,  3.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+         4.0f, 0.0f, -5.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+        -4.0f, 0.0f, -5.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+        // Front square face, mapped to the upper-left atlas quadrant.
+        -0.9f, 0.0f, -3.0f, 0.0f, 0.0f, 1.0f, 0.01f, 0.51f,
+         0.7f, 0.0f, -3.0f, 0.0f, 0.0f, 1.0f, 0.49f, 0.51f,
+         0.7f, 1.6f, -3.0f, 0.0f, 0.0f, 1.0f, 0.49f, 0.99f,
+        -0.9f, 0.0f, -3.0f, 0.0f, 0.0f, 1.0f, 0.01f, 0.51f,
+         0.7f, 1.6f, -3.0f, 0.0f, 0.0f, 1.0f, 0.49f, 0.99f,
+        -0.9f, 1.6f, -3.0f, 0.0f, 0.0f, 1.0f, 0.01f, 0.99f,
+        // Perpendicular square face, mapped to the upper-right atlas quadrant.
+         0.7f, 0.0f, -3.0f, 1.0f, 0.0f, 0.0f, 0.51f, 0.51f,
+         0.7f, 0.0f, -4.6f, 1.0f, 0.0f, 0.0f, 0.99f, 0.51f,
+         0.7f, 1.6f, -4.6f, 1.0f, 0.0f, 0.0f, 0.99f, 0.99f,
+         0.7f, 0.0f, -3.0f, 1.0f, 0.0f, 0.0f, 0.51f, 0.51f,
+         0.7f, 1.6f, -4.6f, 1.0f, 0.0f, 0.0f, 0.99f, 0.99f,
+         0.7f, 1.6f, -3.0f, 1.0f, 0.0f, 0.0f, 0.51f, 0.99f
     };
 
-    int numBytes = host_VertexBuffer.size() * sizeof(float);
+    GLsizeiptr numBytes = static_cast<GLsizeiptr>(host_VertexBuffer.size() * sizeof(float));
 
     // copy the numBytes from host_VertexBuffer t the GPU and store in                                      
     // the currently bound VBO                                                                              
@@ -156,28 +226,39 @@ int main(void)
     glGenVertexArrays(1, &m_VAO);
     glBindVertexArray(m_VAO);
 
-    // The vertex buffer stores a position followed by a normal for each vertex.
+    // The vertex buffer stores a position, normal, and texture coordinate.
     glEnableVertexAttribArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, m_triangleVBO[0]);
     
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(GLfloat), 0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(GLfloat), nullptr);
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(GLfloat), reinterpret_cast<void*>(3 * sizeof(GLfloat)));
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(GLfloat), reinterpret_cast<void*>(3 * sizeof(GLfloat)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(GLfloat), reinterpret_cast<void*>(6 * sizeof(GLfloat)));
     glBindVertexArray(0);
 
 
     // Create a shader using my GLSLObject class                                                            
     sivelab::GLSLObject shader;
-    // shader.addShader( "../OpenGl/Shader/vertexShader_passthrough.glsl", sivelab::GLSLObject::VERTEX_SHADER );
-    // shader.addShader( "../OpenGl/Shader/fragmentShader_Normal.glsl", sivelab::GLSLObject::FRAGMENT_SHADER );
-    shader.addShader("../OpenGL/Shader/vertexShader_withMatrixTransformation.glsl",sivelab::GLSLObject::VERTEX_SHADER);
-    shader.addShader("../OpenGL/Shader/fragmentShader_Lambertion.glsl",sivelab::GLSLObject::FRAGMENT_SHADER);
+    const std::filesystem::path vertexShaderPath = findAssetPath(
+        "vertexShader_withMatrixTransformation.glsl",
+        {"Shader/vertexShader_withMatrixTransformation.glsl",
+         "OpenGL/Shader/vertexShader_withMatrixTransformation.glsl",
+         "../OpenGL/Shader/vertexShader_withMatrixTransformation.glsl"});
+    const std::filesystem::path fragmentShaderPath = findAssetPath(
+        "fragmentShader_BlinnPhongTexture.glsl",
+        {"Shader/fragmentShader_BlinnPhongTexture.glsl",
+         "OpenGL/Shader/fragmentShader_BlinnPhongTexture.glsl",
+         "../OpenGL/Shader/fragmentShader_BlinnPhongTexture.glsl"});
+    shader.addShader(vertexShaderPath.string(), sivelab::GLSLObject::VERTEX_SHADER);
+    shader.addShader(fragmentShaderPath.string(), sivelab::GLSLObject::FRAGMENT_SHADER);
 
     shader.createProgram();
 
     GLuint projMatrixID, viewMatrixID, modelMatrixID, normalMatrixID;
     GLuint lightPosWorldID, lightPosWorld2ID, diffuseComponentID;
     GLuint specularComponentID, ambientComponentID, cameraPosWorldID, shininessID;
+    GLuint diffuseTextureID, useTextureID;
     projMatrixID = shader.createUniform("projMatrix");
     viewMatrixID = shader.createUniform( "viewMatrix" );
     modelMatrixID = shader.createUniform("modelMatrix");
@@ -189,11 +270,12 @@ int main(void)
     ambientComponentID = shader.createUniform("ambientComponent");
     cameraPosWorldID = shader.createUniform("cameraPosWorld");
     shininessID = shader.createUniform("shininess");
+    diffuseTextureID = shader.createUniform("diffuseTexture");
+    useTextureID = shader.createUniform("useTexture");
 
     // const glm::mat4 M_model(1.0f);
     // const glm::mat4 M_normal(1.0f);
     /* Loop until the user closes the window */
-    std::optional<Icosphere> sphere(std::in_place, 5, 0.9f);
     while (!glfwWindowShouldClose(window))
     {
         endFrameTime = glfwGetTime();
@@ -211,6 +293,10 @@ int main(void)
 
         /* Render your objects here */
         shader.activate();
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, textureID);
+        glUniform1i(diffuseTextureID, 0);
+        glUniform1i(useTextureID, GL_FALSE);
         
         // For plain Triangle
         // glBindVertexArray(m_VAO);
@@ -229,27 +315,13 @@ int main(void)
         glUniform3f(cameraPosWorldID, cameraPosition.x, cameraPosition.y, cameraPosition.z);
         glUniform1f(shininessID, 32.0f);
 
-        M_model = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.9f, -2.5f));
-        M_normal = glm::transpose(glm::inverse(M_model));
-        glUniformMatrix4fv(modelMatrixID, 1, GL_FALSE, glm::value_ptr(M_model));
-        glUniformMatrix4fv(normalMatrixID, 1, GL_FALSE, glm::value_ptr(M_normal));
-        glUniform3f(diffuseComponentID, 0.9f, 0.55f, 0.2f);
-        sphere->draw();
-
-        M_model = glm::mat4(1.0f);
-        M_normal = glm::mat4(1.0f);
-        glUniformMatrix4fv(modelMatrixID, 1, GL_FALSE, glm::value_ptr(M_model));
-        glUniformMatrix4fv(normalMatrixID, 1, GL_FALSE, glm::value_ptr(M_normal));
-
         glBindVertexArray(m_VAO);
         glUniform3f(diffuseComponentID, 0.6f, 0.6f, 0.6f);
         glDrawArrays(GL_TRIANGLES, 0, 6);
 
-        glUniform3f(diffuseComponentID, 0.2f, 0.35f, 0.9f);
-        glDrawArrays(GL_TRIANGLES, 6, 3);
-
-        glUniform3f(diffuseComponentID, 0.25f, 0.8f, 0.3f);
-        glDrawArrays(GL_TRIANGLES, 9, 3);
+        glUniform1i(useTextureID, GL_TRUE);
+        glUniform3f(diffuseComponentID, 1.0f, 1.0f, 1.0f);
+        glDrawArrays(GL_TRIANGLES, 6, 12);
         glBindVertexArray(0);
         
         shader.deactivate();
@@ -285,8 +357,7 @@ int main(void)
             glfwSetWindowShouldClose(window, 1);
         }
     }
-    sphere.reset();
-  
+    glDeleteTextures(1, &textureID);
     glfwTerminate();
     return 0;
 }

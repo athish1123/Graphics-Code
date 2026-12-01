@@ -47,7 +47,18 @@ add_custom_command(TARGET glfwExample POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/Shader/vertexShader_withMatrixTransformation.glsl"
         "$<TARGET_FILE_DIR:glfwExample>/vertexShader_withMatrixTransformation.glsl"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Shader/fragmentShader_BlinnPhongTexture.glsl"
+        "$<TARGET_FILE_DIR:glfwExample>/fragmentShader_BlinnPhongTexture.glsl"
 )
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/textureMap.png")
+    add_custom_command(TARGET glfwExample POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/textureMap.png"
+            "$<TARGET_FILE_DIR:glfwExample>/textureMap.png"
+    )
+endif()
 
 set_property(TARGET glfwExample PROPERTY
     VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:glfwExample>"
