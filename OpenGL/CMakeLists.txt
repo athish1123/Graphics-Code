@@ -1,5 +1,3 @@
-include_directories(${CMAKE_SOURCE_DIR}/src)
-
 add_executable (glfwExample
   glfwExample.cpp 
   Icosphere.cpp Icosphere.h
@@ -10,6 +8,7 @@ add_executable (glfwExample
 )
 
 target_include_directories(glfwExample PRIVATE
+  "${CMAKE_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/Camera"
 )
 
@@ -29,6 +28,10 @@ endif()
 
 target_link_libraries (glfwExample PRIVATE PNG::PNG)
 target_link_libraries (glfwExample PRIVATE ZLIB::ZLIB)
+
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/textureMap.png")
+    message(FATAL_ERROR "Required texture not found: ${CMAKE_CURRENT_SOURCE_DIR}/textureMap.png")
+endif()
 
 add_custom_command(TARGET glfwExample POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:glfwExample>"
@@ -50,15 +53,16 @@ add_custom_command(TARGET glfwExample POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/Shader/fragmentShader_BlinnPhongTexture.glsl"
         "$<TARGET_FILE_DIR:glfwExample>/fragmentShader_BlinnPhongTexture.glsl"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Shader/fragmentShader_gammaCorrection.glsl"
+        "$<TARGET_FILE_DIR:glfwExample>/fragmentShader_gammaCorrection.glsl"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Shader/vertexShader_screenQuad.glsl"
+        "$<TARGET_FILE_DIR:glfwExample>/vertexShader_screenQuad.glsl"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/textureMap.png"
+        "$<TARGET_FILE_DIR:glfwExample>/textureMap.png"
 )
-
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/textureMap.png")
-    add_custom_command(TARGET glfwExample POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/textureMap.png"
-            "$<TARGET_FILE_DIR:glfwExample>/textureMap.png"
-    )
-endif()
 
 set_property(TARGET glfwExample PROPERTY
     VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:glfwExample>"
