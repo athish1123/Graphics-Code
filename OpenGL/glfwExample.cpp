@@ -246,21 +246,47 @@ int main(void)
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
+    constexpr GLsizei shadowMapSize = 2048;
+    GLuint shadowFBO, shadowDepthTextureID;
+    glGenFramebuffers(1, &shadowFBO);
+    glGenTextures(1, &shadowDepthTextureID);
+    glBindTexture(GL_TEXTURE_2D, shadowDepthTextureID);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24,
+        shadowMapSize, shadowMapSize, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+    const GLfloat shadowBorderColor[] = {1.0f, 1.0f, 1.0f, 1.0f};
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, shadowBorderColor);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, shadowFBO);
+    glFramebufferTexture2D(
+        GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadowDepthTextureID, 0);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_NONE);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        std::cerr << "Shadow framebuffer is not complete!" << std::endl;
+        exit(EXIT_FAILURE);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
 
     // Create a shader using my GLSLObject class                                                            
     sivelab::GLSLObject shader;
-    // const std::filesystem::path vertexShaderPath = findAssetPath(
-    //     "vertexShader_withMatrixTransformation.glsl",
-    //     {"Shader/vertexShader_withMatrixTransformation.glsl",
-    //      "OpenGL/Shader/vertexShader_withMatrixTransformation.glsl",
-    //      "../OpenGL/Shader/vertexShader_withMatrixTransformation.glsl"});
-    // const std::filesystem::path fragmentShaderPath = findAssetPath(
-    //     "fragmentShader_BlinnPhongTexture.glsl",
-    //     {"Shader/fragmentShader_BlinnPhongTexture.glsl",
-    //      "OpenGL/Shader/fragmentShader_BlinnPhongTexture.glsl",
-    //      "../OpenGL/Shader/fragmentShader_BlinnPhongTexture.glsl"});
-    shader.addShader("../OpenGL/Shader/vertexShader_withMatrixTransformation.glsl", sivelab::GLSLObject::VERTEX_SHADER);
-    shader.addShader("../OpenGL/Shader/fragmentShader_BlinnPhongTexture.glsl", sivelab::GLSLObject::FRAGMENT_SHADER);
+    const std::filesystem::path vertexShaderPath = findAssetPath(
+        "vertexShader_withMatrixTransformation.glsl",
+        {"Shader/vertexShader_withMatrixTransformation.glsl",
+         "OpenGL/Shader/vertexShader_withMatrixTransformation.glsl",
+         "../OpenGL/Shader/vertexShader_withMatrixTransformation.glsl"});
+    const std::filesystem::path fragmentShaderPath = findAssetPath(
+        "fragmentShader_BlinnPhongTexture.glsl",
+        {"Shader/fragmentShader_BlinnPhongTexture.glsl",
+         "OpenGL/Shader/fragmentShader_BlinnPhongTexture.glsl",
+         "../OpenGL/Shader/fragmentShader_BlinnPhongTexture.glsl"});
+    shader.addShader(vertexShaderPath.string(), sivelab::GLSLObject::VERTEX_SHADER);
+    shader.addShader(fragmentShaderPath.string(), sivelab::GLSLObject::FRAGMENT_SHADER);
 
     shader.createProgram();
 
@@ -268,6 +294,9 @@ int main(void)
     GLuint lightPosWorldID, lightPosWorld2ID, diffuseComponentID;
     GLuint specularComponentID, ambientComponentID, cameraPosWorldID, shininessID;
     GLuint diffuseTextureID, useTextureID;
+    const GLint lightSpaceMatrixID = shader.createUniform("lightSpaceMatrix");
+    const GLint shadowMapID = shader.createUniform("shadowMap");
+    const GLint depthOnlyPassID = shader.createUniform("depthOnlyPass");
     projMatrixID = shader.createUniform("projMatrix");
     viewMatrixID = shader.createUniform( "viewMatrix" );
     modelMatrixID = shader.createUniform("modelMatrix");
@@ -316,14 +345,18 @@ int main(void)
     // GAMMA CORRECTION POST-PROCESSING SHADER
     // =====================================================================
     sivelab::GLSLObject gammaShader;
-    // const std::filesystem::path screenQuadVertexShaderPath = findAssetPath(
-    //     "vertexShader_screenQuad.glsl",
-    //     {"Shader/vertexShader_screenQuad.glsl", "OpenGL/Shader/vertexShader_screenQuad.glsl"});
-    // const std::filesystem::path gammaFragmentShaderPath = findAssetPath(
-    //     "fragmentShader_gammaCorrection.glsl",
-    //     {"Shader/fragmentShader_gammaCorrection.glsl", "OpenGL/Shader/fragmentShader_gammaCorrection.glsl"});
-    gammaShader.addShader("../OpenGL/Shader/vertexShader_screenQuad.glsl", sivelab::GLSLObject::VERTEX_SHADER);
-    gammaShader.addShader("../OpenGL/Shader/fragmentShader_gammaCorrection.glsl", sivelab::GLSLObject::FRAGMENT_SHADER);
+    const std::filesystem::path screenQuadVertexShaderPath = findAssetPath(
+        "vertexShader_screenQuad.glsl",
+        {"Shader/vertexShader_screenQuad.glsl",
+         "OpenGL/Shader/vertexShader_screenQuad.glsl",
+         "../OpenGL/Shader/vertexShader_screenQuad.glsl"});
+    const std::filesystem::path gammaFragmentShaderPath = findAssetPath(
+        "fragmentShader_gammaCorrection.glsl",
+        {"Shader/fragmentShader_gammaCorrection.glsl",
+         "OpenGL/Shader/fragmentShader_gammaCorrection.glsl",
+         "../OpenGL/Shader/fragmentShader_gammaCorrection.glsl"});
+    gammaShader.addShader(screenQuadVertexShaderPath.string(), sivelab::GLSLObject::VERTEX_SHADER);
+    gammaShader.addShader(gammaFragmentShaderPath.string(), sivelab::GLSLObject::FRAGMENT_SHADER);
     gammaShader.createProgram();
 
     GLuint gammaTextureID = gammaShader.createUniform("fboTexture");
@@ -334,51 +367,15 @@ int main(void)
 
     // const glm::mat4 M_model(1.0f);
     // const glm::mat4 M_normal(1.0f);
-    /* Loop until the user closes the window */
-    while (!glfwWindowShouldClose(window))
-    {
-        endFrameTime = glfwGetTime();
-        timeDiff = endFrameTime - startFrameTime;
-        startFrameTime = glfwGetTime();
-
-        // Clear the window's buffer (or clear the screen to our
-        // background color)
-        glEnable(GL_DEPTH_TEST);
-        glBindFramebuffer(GL_FRAMEBUFFER, fboID);
-        glViewport(0, 0, fb_width, fb_height);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-        // glm::mat4 M_view  = glm::lookAt( m_pos, m_pos - m_W, m_V );
-        glm::mat4 M_view = camera.getViewMatrix();
-        glm::mat4 M_model = glm::mat4(1.0f);
-        glm::mat4 M_normal = glm::transpose(glm::inverse(M_model));
-
-        /* Render your objects here */
-        
-        shader.activate();
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, textureID);
-        glUniform1i(diffuseTextureID, 0);
-        glUniform1i(useTextureID, GL_FALSE);
-        
-        // For plain Triangle
-        // glBindVertexArray(m_VAO);
-        // glDrawArrays(GL_TRIANGLES, 0, 3);
-        // glBindVertexArray(0);
-        
-        glUniformMatrix4fv(projMatrixID, 1, GL_FALSE, glm::value_ptr( M_ortho  ));
-        glUniformMatrix4fv(viewMatrixID, 1, GL_FALSE, glm::value_ptr( M_view  ));
-        glUniformMatrix4fv(modelMatrixID, 1, GL_FALSE, glm::value_ptr(M_model));
-        glUniformMatrix4fv(normalMatrixID, 1, GL_FALSE, glm::value_ptr(M_normal));
-        glUniform4f(lightPosWorldID, 5.0f, 8.0f, 6.0f, 1.0f);
-        glUniform4f(lightPosWorld2ID, -6.0f, 5.0f, 2.0f, 1.0f);
-        glUniform3f(specularComponentID, 1.0f, 1.0f, 1.0f);
-        glUniform3f(ambientComponentID, 0.1f, 0.1f, 0.1f);
-        glm::vec3 cameraPosition = camera.getPosition();
-        glUniform3f(cameraPosWorldID, cameraPosition.x, cameraPosition.y, cameraPosition.z);
-        glUniform1f(shininessID, 32.0f);
-
+    const glm::vec3 lightPosition(5.0f, 8.0f, 6.0f);
+    const glm::mat4 lightView = glm::lookAt(
+        lightPosition, glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::mat4 lightProjection = glm::ortho(
+        -10.0f, 10.0f, -10.0f, 10.0f, 1.0f, 30.0f);
+    const glm::mat4 lightSpaceMatrix = lightProjection * lightView;
+    const auto drawSceneGeometry = [&]() {
         glBindVertexArray(m_VAO);
+        glUniform1i(useTextureID, GL_FALSE);
         glUniform3f(diffuseComponentID, 0.6f, 0.6f, 0.6f);
         glDrawArrays(GL_TRIANGLES, 0, 6);
 
@@ -386,8 +383,76 @@ int main(void)
         glUniform3f(diffuseComponentID, 1.0f, 1.0f, 1.0f);
         glDrawArrays(GL_TRIANGLES, 6, 12);
         glBindVertexArray(0);
+    };
+
+    /* Loop until the user closes the window */
+    while (!glfwWindowShouldClose(window))
+    {
+        endFrameTime = glfwGetTime();
+        timeDiff = endFrameTime - startFrameTime;
+        startFrameTime = glfwGetTime();
+
+        glm::mat4 M_view = camera.getViewMatrix();
+        glm::mat4 M_model = glm::mat4(1.0f);
+        glm::mat4 M_normal = glm::transpose(glm::inverse(M_model));
+
+        glEnable(GL_DEPTH_TEST);
+        glBindFramebuffer(GL_FRAMEBUFFER, shadowFBO);
+        glViewport(0, 0, shadowMapSize, shadowMapSize);
+        glClear(GL_DEPTH_BUFFER_BIT);
+
+        shader.activate();
+        glUniformMatrix4fv(projMatrixID, 1, GL_FALSE, glm::value_ptr(lightProjection));
+        glUniformMatrix4fv(viewMatrixID, 1, GL_FALSE, glm::value_ptr(lightView));
+        glUniformMatrix4fv(modelMatrixID, 1, GL_FALSE, glm::value_ptr(M_model));
+        glUniformMatrix4fv(normalMatrixID, 1, GL_FALSE, glm::value_ptr(M_normal));
+        glUniformMatrix4fv(lightSpaceMatrixID, 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
+        glUniform4f(lightPosWorldID, lightPosition.x, lightPosition.y, lightPosition.z, 1.0f);
+        glUniform1i(diffuseTextureID, 0);
+        glUniform1i(shadowMapID, 1);
+        glUniform1i(depthOnlyPassID, GL_TRUE);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, textureID);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        drawSceneGeometry();
+        shader.deactivate();
+
+        glEnable(GL_DEPTH_TEST);
+        glBindFramebuffer(GL_FRAMEBUFFER, fboID);
+        glViewport(0, 0, fb_width, fb_height);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        /* Render your objects here */
+        
+        shader.activate();
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, textureID);
+        glUniform1i(diffuseTextureID, 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, shadowDepthTextureID);
+        glUniform1i(shadowMapID, 1);
+        glUniform1i(depthOnlyPassID, GL_FALSE);
+        
+        glUniformMatrix4fv(projMatrixID, 1, GL_FALSE, glm::value_ptr( M_ortho  ));
+        glUniformMatrix4fv(viewMatrixID, 1, GL_FALSE, glm::value_ptr( M_view  ));
+        glUniformMatrix4fv(modelMatrixID, 1, GL_FALSE, glm::value_ptr(M_model));
+        glUniformMatrix4fv(normalMatrixID, 1, GL_FALSE, glm::value_ptr(M_normal));
+        glUniformMatrix4fv(lightSpaceMatrixID, 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
+        glUniform4f(lightPosWorldID, lightPosition.x, lightPosition.y, lightPosition.z, 1.0f);
+        glUniform4f(lightPosWorld2ID, -6.0f, 5.0f, 2.0f, 1.0f);
+        glUniform3f(specularComponentID, 1.0f, 1.0f, 1.0f);
+        glUniform3f(ambientComponentID, 0.1f, 0.1f, 0.1f);
+        glm::vec3 cameraPosition = camera.getPosition();
+        glUniform3f(cameraPosWorldID, cameraPosition.x, cameraPosition.y, cameraPosition.z);
+        glUniform1f(shininessID, 32.0f);
+
+        drawSceneGeometry();
         
         shader.deactivate();
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
         
         // Swap the front and back buffers
         glBindFramebuffer(GL_FRAMEBUFFER, 0);  // Bind default framebuffer (back buffer)

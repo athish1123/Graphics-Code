@@ -7,9 +7,11 @@ layout(location = 2) in vec2 in_TexCoord;
 out vec4 normal;
 out vec4 lightDir;
 out vec4 worldPosition;
+out vec4 lightSpacePosition;
 out vec2 texCoord;
 
 uniform mat4 projMatrix, viewMatrix, modelMatrix, normalMatrix;
+uniform mat4 lightSpaceMatrix;
 uniform vec4 lightPosWorld;
 uniform vec4 lightPosWorld2;
 
@@ -19,6 +21,7 @@ void main(void)
 
   vec4 vertexWorldPos = modelMatrix * vec4(in_Position, 1.0);
   worldPosition = vertexWorldPos;
+  lightSpacePosition = lightSpaceMatrix * vertexWorldPos;
   lightDir = normalize(lightPosWorld - vertexWorldPos);
   texCoord = in_TexCoord;
 
