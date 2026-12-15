@@ -1,0 +1,37 @@
+newmtl corps
+Ka 0.2 0.2 0.2
+Kd 1.0 0.34 0.02
+
+newmtl oeil_gauche
+Ka 0.2 0.2 0.2
+Kd 1.0 1.0 1.0
+map_Kd oeil.png
+
+newmtl oeil_droit
+Ka 0.2 0.2 0.2
+Kd 1.0 1.0 1.0
+map_Kd oeil.png
+
+newmtl ailleron
+Ka 0.2 0.2 0.2
+Kd 1.0 0.58 0.08
+
+newmtl bouche
+Ka 0.2 0.2 0.2
+Kd 0.65 0.06 0.08
+
+newmtl nageoire
+Ka 0.2 0.2 0.2
+Kd 1.0 0.56 0.08
+
+newmtl grande_nageoir
+Ka 0.2 0.2 0.2
+Kd 1.0 0.48 0.05
+
+newmtl moustache
+Ka 0.2 0.2 0.2
+Kd 0.95 0.88 0.65
+
+newmtl langue
+Ka 0.2 0.2 0.2
+Kd 0.9 0.12 0.18
