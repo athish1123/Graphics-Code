@@ -1,9 +1,12 @@
 #include <cstdlib>
+#include <cstddef>
 #include <filesystem>
 #include <iostream>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <GL/glew.h>
@@ -17,6 +20,121 @@
 
 #include "GLSL.h"
 #include "gl_perspective_camera.h"
+#include "model_obj.h"
+
+struct SceneVertex {
+    glm::vec3 position;
+    glm::vec3 normal;
+    glm::vec2 texCoord;
+};
+
+struct DrawBatch {
+    GLint firstVertex;
+    GLsizei vertexCount;
+    glm::vec3 diffuse;
+    bool useTexture;
+    GLuint textureID;
+};
+
+void appendVertex(
+    std::vector<SceneVertex>& vertices,
+    const glm::vec3& position,
+    const glm::vec3& normal,
+    const glm::vec2& texCoord = glm::vec2(0.0f))
+{
+    vertices.push_back({position, normal, texCoord});
+}
+
+void appendFlatTriangle(
+    std::vector<SceneVertex>& vertices,
+    glm::vec3 a,
+    glm::vec3 b,
+    glm::vec3 c,
+    const glm::vec3& objectCenter,
+    const glm::vec2& uvA = glm::vec2(0.0f),
+    const glm::vec2& uvB = glm::vec2(0.0f),
+    const glm::vec2& uvC = glm::vec2(0.0f))
+{
+    glm::vec3 normal = glm::normalize(glm::cross(b - a, c - a));
+    if (glm::dot(normal, (a + b + c) / 3.0f - objectCenter) < 0.0f) {
+        std::swap(b, c);
+        normal = -normal;
+    }
+
+    appendVertex(vertices, a, normal, uvA);
+    appendVertex(vertices, b, normal, uvB);
+    appendVertex(vertices, c, normal, uvC);
+}
+
+void appendQuad(
+    std::vector<SceneVertex>& vertices,
+    const glm::vec3& a,
+    const glm::vec3& b,
+    const glm::vec3& c,
+    const glm::vec3& d,
+    const glm::vec3& objectCenter)
+{
+    appendFlatTriangle(vertices, a, b, c, objectCenter);
+    appendFlatTriangle(vertices, a, c, d, objectCenter);
+}
+
+void appendBox(
+    std::vector<SceneVertex>& vertices,
+    const glm::vec3& minimum,
+    const glm::vec3& maximum)
+{
+    const glm::vec3 center = (minimum + maximum) * 0.5f;
+    const glm::vec3 p000(minimum.x, minimum.y, minimum.z);
+    const glm::vec3 p001(minimum.x, minimum.y, maximum.z);
+    const glm::vec3 p010(minimum.x, maximum.y, minimum.z);
+    const glm::vec3 p011(minimum.x, maximum.y, maximum.z);
+    const glm::vec3 p100(maximum.x, minimum.y, minimum.z);
+    const glm::vec3 p101(maximum.x, minimum.y, maximum.z);
+    const glm::vec3 p110(maximum.x, maximum.y, minimum.z);
+    const glm::vec3 p111(maximum.x, maximum.y, maximum.z);
+
+    appendQuad(vertices, p000, p001, p011, p010, center);
+    appendQuad(vertices, p100, p110, p111, p101, center);
+    appendQuad(vertices, p000, p010, p110, p100, center);
+    appendQuad(vertices, p001, p101, p111, p011, center);
+    appendQuad(vertices, p010, p011, p111, p110, center);
+    appendQuad(vertices, p000, p100, p101, p001, center);
+}
+
+void appendSphere(
+    std::vector<SceneVertex>& vertices,
+    const glm::vec3& center,
+    float radius,
+    int latitudeSegments = 24,
+    int longitudeSegments = 36)
+{
+    constexpr float pi = 3.14159265358979323846f;
+    const auto pointOnSphere = [&](int latitude, int longitude) {
+        const float theta = pi * static_cast<float>(latitude) / latitudeSegments;
+        const float phi = 2.0f * pi * static_cast<float>(longitude) / longitudeSegments;
+        const glm::vec3 normal(
+            std::sin(theta) * std::cos(phi),
+            std::cos(theta),
+            std::sin(theta) * std::sin(phi));
+        return std::pair<glm::vec3, glm::vec3>(center + radius * normal, normal);
+    };
+
+    for (int latitude = 0; latitude < latitudeSegments; ++latitude) {
+        for (int longitude = 0; longitude < longitudeSegments; ++longitude) {
+            const auto v00 = pointOnSphere(latitude, longitude);
+            const auto v01 = pointOnSphere(latitude, longitude + 1);
+            const auto v10 = pointOnSphere(latitude + 1, longitude);
+            const auto v11 = pointOnSphere(latitude + 1, longitude + 1);
+
+            appendVertex(vertices, v00.first, v00.second);
+            appendVertex(vertices, v01.first, v01.second);
+            appendVertex(vertices, v10.first, v10.second);
+            appendVertex(vertices, v01.first, v01.second);
+            appendVertex(vertices, v11.first, v11.second);
+            appendVertex(vertices, v10.first, v10.second);
+        }
+    }
+}
 
 std::filesystem::path findAssetPath(
     const std::string& filename,
@@ -75,14 +193,126 @@ GLuint loadTexture(const std::filesystem::path& filename)
     return textureID;
 }
 
+void appendOBJModel(const std::filesystem::path &filename,
+                    std::vector<SceneVertex> &vertices,
+                    std::vector<DrawBatch> &batches,
+                    std::vector<GLuint> &modelTextureIDs) {
+    ModelOBJ model;
+    const std::string modelFilename = filename.string();
+    if (!model.import(modelFilename.c_str())) {
+        throw std::runtime_error("Could not load OBJ model: " + modelFilename);
+    }
+    if (model.getNumberOfTriangles() == 0 || model.getNumberOfMeshes() == 0) {
+        throw std::runtime_error("OBJ model contains no triangles: " +
+                                 modelFilename);
+    }
+    if (model.getRadius() <= 0.0f) {
+        throw std::runtime_error("OBJ model has invalid bounds: " +
+                                 modelFilename);
+    }
+
+    model.normalize(4.0f, true);
+    const int *indices = model.getIndexBuffer();
+    std::unordered_map<std::string, GLuint> textureCache;
+    for (int meshIndex = 0; meshIndex < model.getNumberOfMeshes();
+         ++meshIndex) {
+        const ModelOBJ::Mesh &mesh = model.getMesh(meshIndex);
+        if (mesh.pMaterial == nullptr) {
+            throw std::runtime_error(
+                "OBJ model has a mesh without a material: " + modelFilename);
+        }
+        const ModelOBJ::Material &material = *mesh.pMaterial;
+        GLuint materialTexture = 0;
+        if (!material.colorMapFilename.empty()) {
+            const std::filesystem::path texturePath =
+                std::filesystem::path(model.getPath()) /
+                material.colorMapFilename;
+            if (texturePath.extension() != ".png") {
+                throw std::runtime_error(
+                    "OBJ material textures must be PNG files: " +
+                    texturePath.string());
+            }
+            if (!std::filesystem::exists(texturePath)) {
+                throw std::runtime_error(
+                    "Could not find OBJ material texture: " +
+                    texturePath.string());
+            }
+
+            const std::string textureKey = texturePath.string();
+            const auto cachedTexture = textureCache.find(textureKey);
+            if (cachedTexture != textureCache.end()) {
+                materialTexture = cachedTexture->second;
+            } else {
+                materialTexture = loadTexture(texturePath);
+                textureCache.emplace(textureKey, materialTexture);
+                modelTextureIDs.push_back(materialTexture);
+            }
+        }
+
+        DrawBatch batch{static_cast<GLint>(vertices.size()), 0,
+                        glm::vec3(material.diffuse[0], material.diffuse[1],
+                                  material.diffuse[2]),
+                        materialTexture != 0, materialTexture};
+
+        const int firstIndex = mesh.startIndex;
+        const int endIndex = firstIndex + mesh.triangleCount * 3;
+        for (int index = firstIndex; index < endIndex; ++index) {
+            const int vertexIndex = indices[index];
+            if (vertexIndex < 0 || vertexIndex >= model.getNumberOfVertices()) {
+                throw std::runtime_error(
+                    "OBJ model contains an invalid vertex index: " +
+                    modelFilename);
+            }
+
+            const ModelOBJ::Vertex &vertex = model.getVertex(vertexIndex);
+            appendVertex(
+                vertices,
+                glm::vec3(vertex.position[0], vertex.position[1],
+                          vertex.position[2]),
+                glm::vec3(vertex.normal[0], vertex.normal[1], vertex.normal[2]),
+                glm::vec2(vertex.texCoord[0], vertex.texCoord[1]));
+        }
+
+        batch.vertexCount =
+            static_cast<GLsizei>(vertices.size()) - batch.firstVertex;
+        batches.push_back(batch);
+    }
+
+    std::cout << "Loaded " << model.getNumberOfTriangles() << " triangles from "
+              << modelFilename << std::endl;
+}
+
 int CheckGLErrors(const char *s)
 {
     int errCount = 0;
     return errCount;
 }
 
-int main(void)
+int main(int argc, char* argv[])
 {
+    if (argc > 2) {
+        std::cerr << "Usage: glfwExample [model.obj]" << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    std::filesystem::path modelPath;
+    if (argc == 2) {
+        modelPath = findAssetPath(argv[1]);
+    } else {
+        const std::initializer_list<std::filesystem::path> modelPaths = {
+            "Magikarp.obj",
+            "assets/Magikarp.obj",
+            "OpenGL/assets/Magikarp.obj",
+            "../OpenGL/assets/Magikarp.obj",
+            "../../../OpenGL/assets/Magikarp.obj"};
+        for (const std::filesystem::path& path : modelPaths) {
+            if (std::filesystem::exists(path)) {
+                modelPath = path;
+                break;
+            }
+        }
+    }
+
     /* Initialize the library */
     if (!glfwInit()) {
         exit (-1);
@@ -101,16 +331,16 @@ int main(void)
     int winWidth = 1000;
     int winHeight = 1000;
 
+    const glm::vec3 cameraPosition(7.5f, 5.2f, 10.5f);
     GLperspectiveCamera camera(
-    glm::vec3(3.0f, 2.5f, 6.0f),
-    glm::vec3(-3.0f, -1.7f, -7.0f),
-    0.5,
-    0.5,
-    winWidth,                     // Width
-    winHeight,                    // Height
-    0.1f,                         // near plane
-    100.0f                        // far plane
-);
+        cameraPosition,
+        glm::vec3(-7.5f, -3.2f, -13.5f),
+        1.2,
+        0.72,
+        winWidth,
+        winHeight,
+        0.1f,
+        100.0f);
     
     GLFWwindow* window = glfwCreateWindow(winWidth, winHeight, "GLFW Example", NULL, NULL);
     if (!window) {
@@ -137,7 +367,7 @@ int main(void)
 
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
-    glClearColor(0.2f, 0.25f, 0.3f, 1.0f);
+    glClearColor(0.018f, 0.024f, 0.055f, 1.0f);
 
     int fb_width, fb_height;
     glfwGetFramebufferSize(window, &fb_width, &fb_height);
@@ -156,47 +386,128 @@ int main(void)
     double timeDiff = 0.0, startFrameTime = 0.0, endFrameTime = 0.0;
     
 
-    // Create a vertex buffer for the ground and atlas faces.
+    // Build the gallery as material batches so every object participates in
+    // both the shadow-depth pass and the lit scene pass.
     GLuint m_triangleVBO[1];
     glGenBuffers(1, m_triangleVBO);
     glBindBuffer(GL_ARRAY_BUFFER, m_triangleVBO[0]);
 
-    // Each vertex stores a position, face normal, and texture coordinate.
-    std::vector<float> host_VertexBuffer{
-        // ground1
-        -4.0f, 0.0f,  3.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-         4.0f, 0.0f,  3.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-         4.0f, 0.0f, -5.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-        // ground2
-        -4.0f, 0.0f,  3.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-         4.0f, 0.0f, -5.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-        -4.0f, 0.0f, -5.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-        // Front square face, mapped to the upper-left atlas quadrant.
-        -0.9f, 0.0f, -3.0f, 0.0f, 0.0f, 1.0f, 0.01f, 0.51f,
-         0.7f, 0.0f, -3.0f, 0.0f, 0.0f, 1.0f, 0.49f, 0.51f,
-         0.7f, 1.6f, -3.0f, 0.0f, 0.0f, 1.0f, 0.49f, 0.99f,
-        -0.9f, 0.0f, -3.0f, 0.0f, 0.0f, 1.0f, 0.01f, 0.51f,
-         0.7f, 1.6f, -3.0f, 0.0f, 0.0f, 1.0f, 0.49f, 0.99f,
-        -0.9f, 1.6f, -3.0f, 0.0f, 0.0f, 1.0f, 0.01f, 0.99f,
-        // Perpendicular square face, mapped to the upper-right atlas quadrant.
-         0.7f, 0.0f, -3.0f, 1.0f, 0.0f, 0.0f, 0.51f, 0.51f,
-         0.7f, 0.0f, -4.6f, 1.0f, 0.0f, 0.0f, 0.99f, 0.51f,
-         0.7f, 1.6f, -4.6f, 1.0f, 0.0f, 0.0f, 0.99f, 0.99f,
-         0.7f, 0.0f, -3.0f, 1.0f, 0.0f, 0.0f, 0.51f, 0.51f,
-         0.7f, 1.6f, -4.6f, 1.0f, 0.0f, 0.0f, 0.99f, 0.99f,
-         0.7f, 1.6f, -3.0f, 1.0f, 0.0f, 0.0f, 0.51f, 0.99f
+    std::vector<SceneVertex> vertices;
+    std::vector<DrawBatch> batches;
+    std::vector<GLuint> modelTextureIDs;
+    const auto beginBatch = [&](const glm::vec3& diffuse, bool useTexture) {
+        batches.push_back({
+            static_cast<GLint>(vertices.size()),
+            0,
+            diffuse,
+            useTexture,
+            0});
+    };
+    const auto finishBatch = [&]() {
+        batches.back().vertexCount =
+            static_cast<GLsizei>(vertices.size()) - batches.back().firstVertex;
     };
 
-    GLsizeiptr numBytes = static_cast<GLsizeiptr>(host_VertexBuffer.size() * sizeof(float));
+    if (!modelPath.empty()) {
+        appendOBJModel(modelPath, vertices, batches, modelTextureIDs);
+    } else {
+        beginBatch(glm::vec3(0.31f, 0.35f, 0.45f), false);
+        appendFlatTriangle(vertices, glm::vec3(-12.0f, 0.0f, 10.0f),
+                           glm::vec3(12.0f, 0.0f, -12.0f),
+                           glm::vec3(-12.0f, 0.0f, -12.0f),
+                           glm::vec3(0.0f, -1.0f, 0.0f));
+        appendFlatTriangle(vertices, glm::vec3(-12.0f, 0.0f, 10.0f),
+                           glm::vec3(12.0f, 0.0f, 10.0f),
+                           glm::vec3(12.0f, 0.0f, -12.0f),
+                           glm::vec3(0.0f, -1.0f, 0.0f));
+        finishBatch();
 
-    // copy the numBytes from host_VertexBuffer t the GPU and store in                                      
-    // the currently bound VBO                                                                              
-    glBufferData(GL_ARRAY_BUFFER, numBytes, host_VertexBuffer.data(), GL_STATIC_DRAW);
+        beginBatch(glm::vec3(0.075f, 0.09f, 0.16f), false);
+        appendFlatTriangle(vertices, glm::vec3(-12.0f, 0.0f, -9.0f),
+                           glm::vec3(12.0f, 0.0f, -9.0f),
+                           glm::vec3(12.0f, 8.0f, -9.0f),
+                           glm::vec3(0.0f, 4.0f, -9.0f));
+        appendFlatTriangle(vertices, glm::vec3(-12.0f, 0.0f, -9.0f),
+                           glm::vec3(12.0f, 8.0f, -9.0f),
+                           glm::vec3(-12.0f, 8.0f, -9.0f),
+                           glm::vec3(0.0f, 4.0f, -9.0f));
+        finishBatch();
+
+        beginBatch(glm::vec3(0.17f, 0.20f, 0.30f), false);
+        appendBox(vertices, glm::vec3(-1.65f, 0.05f, -4.8f),
+                  glm::vec3(1.65f, 0.42f, -1.5f));
+        finishBatch();
+        beginBatch(glm::vec3(0.16f, 0.19f, 0.29f), false);
+        appendBox(vertices, glm::vec3(-4.15f, 0.05f, -4.5f),
+                  glm::vec3(-2.2f, 0.72f, -2.55f));
+        finishBatch();
+        beginBatch(glm::vec3(0.16f, 0.19f, 0.29f), false);
+        appendBox(vertices, glm::vec3(2.2f, 0.05f, -4.5f),
+                  glm::vec3(4.15f, 0.72f, -2.55f));
+        finishBatch();
+
+        beginBatch(glm::vec3(1.0f, 0.48f, 0.09f), false);
+        appendSphere(vertices, glm::vec3(0.0f, 1.47f, -3.15f), 1.05f);
+        finishBatch();
+        beginBatch(glm::vec3(0.92f, 0.06f, 0.16f), false);
+        appendSphere(vertices, glm::vec3(-3.15f, 1.47f, -3.55f), 0.75f);
+        finishBatch();
+        beginBatch(glm::vec3(0.04f, 0.68f, 0.92f), false);
+        appendSphere(vertices, glm::vec3(3.15f, 1.47f, -3.55f), 0.75f);
+        finishBatch();
+        beginBatch(glm::vec3(0.48f, 0.16f, 0.88f), false);
+        appendSphere(vertices, glm::vec3(-4.2f, 0.48f, 0.1f), 0.48f);
+        finishBatch();
+
+        beginBatch(glm::vec3(0.10f, 0.78f, 0.83f), false);
+        const glm::vec3 crystalCenter(-1.55f, 0.9f, -6.05f);
+        const glm::vec3 crystalBaseA(-2.25f, 0.0f, -6.7f);
+        const glm::vec3 crystalBaseB(-0.85f, 0.0f, -6.7f);
+        const glm::vec3 crystalBaseC(-0.85f, 0.0f, -5.4f);
+        const glm::vec3 crystalBaseD(-2.25f, 0.0f, -5.4f);
+        const glm::vec3 crystalTip(-1.55f, 2.15f, -6.05f);
+        appendFlatTriangle(vertices, crystalBaseA, crystalBaseB, crystalTip,
+                           crystalCenter);
+        appendFlatTriangle(vertices, crystalBaseB, crystalBaseC, crystalTip,
+                           crystalCenter);
+        appendFlatTriangle(vertices, crystalBaseC, crystalBaseD, crystalTip,
+                           crystalCenter);
+        appendFlatTriangle(vertices, crystalBaseD, crystalBaseA, crystalTip,
+                           crystalCenter);
+        finishBatch();
+
+        beginBatch(glm::vec3(0.88f, 0.30f, 0.08f), false);
+        const glm::vec3 prismCenter(1.55f, 0.8f, -6.0f);
+        const glm::vec3 prismA(0.85f, 0.0f, -6.7f);
+        const glm::vec3 prismB(2.25f, 0.0f, -6.7f);
+        const glm::vec3 prismC(2.25f, 0.0f, -5.3f);
+        const glm::vec3 prismD(0.85f, 0.0f, -5.3f);
+        const glm::vec3 prismTip(1.55f, 1.85f, -6.0f);
+        appendFlatTriangle(vertices, prismA, prismB, prismTip, prismCenter);
+        appendFlatTriangle(vertices, prismB, prismC, prismTip, prismCenter);
+        appendFlatTriangle(vertices, prismC, prismD, prismTip, prismCenter);
+        appendFlatTriangle(vertices, prismD, prismA, prismTip, prismCenter);
+        finishBatch();
+
+        beginBatch(glm::vec3(1.0f), true);
+        const glm::vec3 panelA(-0.75f, 0.55f, -8.94f);
+        const glm::vec3 panelB(0.75f, 0.55f, -8.94f);
+        const glm::vec3 panelC(0.75f, 2.35f, -8.94f);
+        const glm::vec3 panelD(-0.75f, 2.35f, -8.94f);
+        const glm::vec3 panelCenter(0.0f, 1.45f, -8.94f);
+        appendFlatTriangle(vertices, panelA, panelB, panelC, panelCenter,
+                           glm::vec2(0.01f, 0.51f), glm::vec2(0.49f, 0.51f),
+                           glm::vec2(0.49f, 0.99f));
+        appendFlatTriangle(vertices, panelA, panelC, panelD, panelCenter,
+                           glm::vec2(0.01f, 0.51f), glm::vec2(0.49f, 0.99f),
+                           glm::vec2(0.01f, 0.99f));
+        finishBatch();
+    }
+
+    GLsizeiptr numBytes =
+        static_cast<GLsizeiptr>(vertices.size() * sizeof(SceneVertex));
+    glBufferData(GL_ARRAY_BUFFER, numBytes, vertices.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-    // once copied, we no longer need the data on the host                                                  
-    host_VertexBuffer.clear();
-
 
     GLuint m_VAO;
     // create a vertex array object that will map the attributes in                                         
@@ -205,15 +516,16 @@ int main(void)
     glGenVertexArrays(1, &m_VAO);
     glBindVertexArray(m_VAO);
 
-    // The vertex buffer stores a position, normal, and texture coordinate.
     glEnableVertexAttribArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, m_triangleVBO[0]);
-    
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(GLfloat), nullptr);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(SceneVertex),
+        reinterpret_cast<void*>(offsetof(SceneVertex, position)));
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(GLfloat), reinterpret_cast<void*>(3 * sizeof(GLfloat)));
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(SceneVertex),
+        reinterpret_cast<void*>(offsetof(SceneVertex, normal)));
     glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(GLfloat), reinterpret_cast<void*>(6 * sizeof(GLfloat)));
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(SceneVertex),
+        reinterpret_cast<void*>(offsetof(SceneVertex, texCoord)));
     glBindVertexArray(0);
 
 
@@ -367,27 +679,31 @@ int main(void)
 
     // const glm::mat4 M_model(1.0f);
     // const glm::mat4 M_normal(1.0f);
-    const glm::vec3 lightPosition(5.0f, 8.0f, 6.0f);
+    const glm::vec3 lightPosition(-4.5f, 8.0f, 3.5f);
     const glm::mat4 lightView = glm::lookAt(
-        lightPosition, glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        lightPosition, glm::vec3(0.0f, 0.0f, -2.5f), glm::vec3(0.0f, 1.0f, 0.0f));
     const glm::mat4 lightProjection = glm::ortho(
-        -10.0f, 10.0f, -10.0f, 10.0f, 1.0f, 30.0f);
+        -11.0f, 11.0f, -11.0f, 11.0f, 0.1f, 40.0f);
     const glm::mat4 lightSpaceMatrix = lightProjection * lightView;
     const auto drawSceneGeometry = [&]() {
         glBindVertexArray(m_VAO);
-        glUniform1i(useTextureID, GL_FALSE);
-        glUniform3f(diffuseComponentID, 0.6f, 0.6f, 0.6f);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-
-        glUniform1i(useTextureID, GL_TRUE);
-        glUniform3f(diffuseComponentID, 1.0f, 1.0f, 1.0f);
-        glDrawArrays(GL_TRIANGLES, 6, 12);
+        for (const DrawBatch &batch : batches) {
+            if (batch.useTexture) {
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, batch.textureID != 0
+                                                 ? batch.textureID
+                                                 : textureID);
+            }
+            glUniform1i(useTextureID, batch.useTexture ? GL_TRUE : GL_FALSE);
+            glUniform3f(diffuseComponentID, batch.diffuse.r, batch.diffuse.g,
+                        batch.diffuse.b);
+            glDrawArrays(GL_TRIANGLES, batch.firstVertex, batch.vertexCount);
+        }
         glBindVertexArray(0);
     };
 
     /* Loop until the user closes the window */
-    while (!glfwWindowShouldClose(window))
-    {
+    while (!glfwWindowShouldClose(window)) {
         endFrameTime = glfwGetTime();
         timeDiff = endFrameTime - startFrameTime;
         startFrameTime = glfwGetTime();
@@ -440,12 +756,12 @@ int main(void)
         glUniformMatrix4fv(normalMatrixID, 1, GL_FALSE, glm::value_ptr(M_normal));
         glUniformMatrix4fv(lightSpaceMatrixID, 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
         glUniform4f(lightPosWorldID, lightPosition.x, lightPosition.y, lightPosition.z, 1.0f);
-        glUniform4f(lightPosWorld2ID, -6.0f, 5.0f, 2.0f, 1.0f);
-        glUniform3f(specularComponentID, 1.0f, 1.0f, 1.0f);
-        glUniform3f(ambientComponentID, 0.1f, 0.1f, 0.1f);
+        glUniform4f(lightPosWorld2ID, 6.0f, 5.0f, -1.5f, 1.0f);
+        glUniform3f(specularComponentID, 0.9f, 0.88f, 0.8f);
+        glUniform3f(ambientComponentID, 0.12f, 0.12f, 0.16f);
         glm::vec3 cameraPosition = camera.getPosition();
         glUniform3f(cameraPosWorldID, cameraPosition.x, cameraPosition.y, cameraPosition.z);
-        glUniform1f(shininessID, 32.0f);
+        glUniform1f(shininessID, 72.0f);
 
         drawSceneGeometry();
         
@@ -514,6 +830,9 @@ int main(void)
         if (glfwGetKey( window, GLFW_KEY_ESCAPE ) == GLFW_PRESS) {
             glfwSetWindowShouldClose(window, 1);
         }
+    }
+    for (GLuint modelTextureID : modelTextureIDs) {
+        glDeleteTextures(1, &modelTextureID);
     }
     glDeleteTextures(1, &textureID);
     glfwTerminate();
