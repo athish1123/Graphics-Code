@@ -14,8 +14,8 @@ or pass its path as the first argument:
 
     OpenGL\Debug\glfwExample.exe "C:\path\to\Magikarp.obj"
 
-The OBJ is centered and scaled to fit the scene. OBJ diffuse colors and PNG
-diffuse textures from the matching MTL file are supported. Convert other
-texture formats to PNG before exporting/using the OBJ.
+The OBJ is centered and scaled above a tiered pedestal with a floor and
+backdrop. OBJ diffuse colors and PNG diffuse textures from the matching MTL
+file are supported. Convert other texture formats to PNG before using the OBJ.
 
 The Difference between OpenGL and Ray Tracing is that there is a lack of shadows and also the spheres colors look different. The OpenGL one looks more vibrant compared to the Ray Tracer which looks more dull

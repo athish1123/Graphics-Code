@@ -101,6 +101,37 @@ void appendBox(
     appendQuad(vertices, p000, p100, p101, p001, center);
 }
 
+void appendCylinder(
+    std::vector<SceneVertex>& vertices,
+    float bottomY,
+    float topY,
+    float bottomRadius,
+    float topRadius,
+    int segments = 48)
+{
+    constexpr float pi = 3.14159265358979323846f;
+    const glm::vec3 center(0.0f, (bottomY + topY) * 0.5f, 0.0f);
+    const glm::vec3 bottomCenter(0.0f, bottomY, 0.0f);
+    const glm::vec3 topCenter(0.0f, topY, 0.0f);
+
+    for (int segment = 0; segment < segments; ++segment) {
+        const float angle0 = 2.0f * pi * static_cast<float>(segment) / segments;
+        const float angle1 = 2.0f * pi * static_cast<float>(segment + 1) / segments;
+        const glm::vec3 bottom0(
+            bottomRadius * std::cos(angle0), bottomY, bottomRadius * std::sin(angle0));
+        const glm::vec3 bottom1(
+            bottomRadius * std::cos(angle1), bottomY, bottomRadius * std::sin(angle1));
+        const glm::vec3 top0(
+            topRadius * std::cos(angle0), topY, topRadius * std::sin(angle0));
+        const glm::vec3 top1(
+            topRadius * std::cos(angle1), topY, topRadius * std::sin(angle1));
+
+        appendQuad(vertices, bottom0, bottom1, top1, top0, center);
+        appendFlatTriangle(vertices, topCenter, top0, top1, center);
+        appendFlatTriangle(vertices, bottomCenter, bottom1, bottom0, center);
+    }
+}
+
 void appendSphere(
     std::vector<SceneVertex>& vertices,
     const glm::vec3& center,
@@ -193,10 +224,10 @@ GLuint loadTexture(const std::filesystem::path& filename)
     return textureID;
 }
 
-void appendOBJModel(const std::filesystem::path &filename,
-                    std::vector<SceneVertex> &vertices,
-                    std::vector<DrawBatch> &batches,
-                    std::vector<GLuint> &modelTextureIDs) {
+float appendOBJModel(const std::filesystem::path &filename,
+                     std::vector<SceneVertex> &vertices,
+                     std::vector<DrawBatch> &batches,
+                     std::vector<GLuint> &modelTextureIDs) {
     ModelOBJ model;
     const std::string modelFilename = filename.string();
     if (!model.import(modelFilename.c_str())) {
@@ -212,6 +243,7 @@ void appendOBJModel(const std::filesystem::path &filename,
     }
 
     model.normalize(4.0f, true);
+    const float modelBottom = -model.getHeight() * 0.5f;
     const int *indices = model.getIndexBuffer();
     std::unordered_map<std::string, GLuint> textureCache;
     for (int meshIndex = 0; meshIndex < model.getNumberOfMeshes();
@@ -280,6 +312,7 @@ void appendOBJModel(const std::filesystem::path &filename,
 
     std::cout << "Loaded " << model.getNumberOfTriangles() << " triangles from "
               << modelFilename << std::endl;
+    return modelBottom;
 }
 
 int CheckGLErrors(const char *s)
@@ -331,7 +364,7 @@ int main(int argc, char* argv[])
     int winWidth = 1000;
     int winHeight = 1000;
 
-    const glm::vec3 cameraPosition(7.5f, 5.2f, 10.5f);
+    const glm::vec3 cameraPosition(7.5f, 2.0f, 10.5f);
     GLperspectiveCamera camera(
         cameraPosition,
         glm::vec3(-7.5f, -3.2f, -13.5f),
@@ -409,7 +442,56 @@ int main(int argc, char* argv[])
     };
 
     if (!modelPath.empty()) {
-        appendOBJModel(modelPath, vertices, batches, modelTextureIDs);
+        const float modelBottomY =
+            appendOBJModel(modelPath, vertices, batches, modelTextureIDs);
+        const float deckTopY = modelBottomY + 0.025f;
+        const float deckBottomY = deckTopY - 0.28f;
+        const float columnBottomY = deckBottomY - 1.55f;
+        const float baseBottomY = columnBottomY - 0.42f;
+        const float floorY = baseBottomY - 0.025f;
+
+        beginBatch(glm::vec3(0.018f, 0.045f, 0.09f), false);
+        appendFlatTriangle(
+            vertices,
+            glm::vec3(-16.0f, floorY, -16.0f),
+            glm::vec3(16.0f, floorY, 16.0f),
+            glm::vec3(16.0f, floorY, -16.0f),
+            glm::vec3(0.0f, floorY - 1.0f, 0.0f));
+        appendFlatTriangle(
+            vertices,
+            glm::vec3(-16.0f, floorY, -16.0f),
+            glm::vec3(-16.0f, floorY, 16.0f),
+            glm::vec3(16.0f, floorY, 16.0f),
+            glm::vec3(0.0f, floorY - 1.0f, 0.0f));
+        finishBatch();
+
+        beginBatch(glm::vec3(0.025f, 0.075f, 0.13f), false);
+        const glm::vec3 backdropA(-12.0f, floorY, -7.0f);
+        const glm::vec3 backdropB(12.0f, floorY, -7.0f);
+        const glm::vec3 backdropC(12.0f, 9.0f, -7.0f);
+        const glm::vec3 backdropD(-12.0f, 9.0f, -7.0f);
+        appendQuad(
+            vertices,
+            backdropA,
+            backdropB,
+            backdropC,
+            backdropD,
+            glm::vec3(0.0f, 1.0f, -8.0f));
+        finishBatch();
+
+        beginBatch(glm::vec3(0.075f, 0.11f, 0.18f), false);
+        appendCylinder(vertices, baseBottomY + 0.04f, columnBottomY, 2.15f, 1.55f);
+        finishBatch();
+
+        beginBatch(glm::vec3(0.09f, 0.28f, 0.34f), false);
+        appendCylinder(vertices, columnBottomY, deckBottomY, 1.35f, 1.55f);
+        finishBatch();
+
+        beginBatch(glm::vec3(0.88f, 0.53f, 0.16f), false);
+        appendCylinder(vertices, columnBottomY + 0.22f, columnBottomY + 0.34f, 1.48f, 1.48f);
+        appendCylinder(vertices, deckBottomY - 0.20f, deckBottomY - 0.08f, 1.58f, 1.58f);
+        appendCylinder(vertices, deckBottomY, deckTopY, 2.15f, 1.95f);
+        finishBatch();
     } else {
         beginBatch(glm::vec3(0.31f, 0.35f, 0.45f), false);
         appendFlatTriangle(vertices, glm::vec3(-12.0f, 0.0f, 10.0f),
