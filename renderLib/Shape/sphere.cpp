@@ -1,6 +1,6 @@
 #include "../Shape/sphere.h"
 #include "../Shader/shader.h"
-#include "Ray.h"
+#include "ray.h"
 
 #include <cmath>
 #include <memory>
